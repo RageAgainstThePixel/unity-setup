@@ -45,7 +45,8 @@ jobs:
           Start-Sleep 6
           Write-Host ("MINFREE " + (Get-Content "$env:TEMP\minfree.txt"))
           "exit=$code $(Get-Content "$env:TEMP\minfree.txt")" | Out-File $env:GITHUB_STEP_SUMMARY -Append
-          if ($code -ne 0) { exit $code }      - name: Dump Hub logs
+          if ($code -ne 0) { exit $code }
+      - name: Dump Hub logs
         if: ${{ always() }}
         shell: pwsh
         run: |
