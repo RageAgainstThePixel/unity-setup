@@ -1,0 +1,37 @@
+name: diag-hub-log
+permissions:
+  contents: read
+on:
+  push:
+    branches: [diag/hub-log]
+jobs:
+  install:
+    name: ${{ matrix.unity-version }} ${{ matrix.attempt }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        unity-version: ['6000.7', '7000.0']
+        attempt: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+        with:
+          version-file: None
+          unity-version: ${{ matrix.unity-version }}
+          build-targets: StandaloneWindows64, Android, WSAPlayer
+          modules: windows-server
+          channels: f,b,a
+      - name: Dump Hub logs
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:APPDATA 'UnityHub\logs'
+          Get-ChildItem $dir -ErrorAction SilentlyContinue | Format-Table Name, Length, LastWriteTime
+          foreach ($f in Get-ChildItem $dir -File -ErrorAction SilentlyContinue) {
+            "::group::$($f.Name)"
+            Get-Content $f.FullName -Tail 400
+            '::endgroup::'
+          }
+          if ($env:UNITY_CLI_PATH) { "::group::unity logs"; & $env:UNITY_CLI_PATH logs 2>&1 | Select-Object -Last 300; '::endgroup::' }
