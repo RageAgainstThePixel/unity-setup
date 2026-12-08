@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        strategy: [all-in-one-verbose, editor-then-modules, android-last]
-        attempt: [1, 2, 3, 4]
+        strategy: [aio-default, aio-on-d]
+        attempt: [1, 2, 3, 4, 5, 6]
     env:
       V: 6000.7.0b11
       CS: 9a8d8be46479
@@ -30,37 +30,22 @@ jobs:
         run: |
           Get-PSDrive C, D | Format-Table Name, Used, Free
           $u = $env:UNITY_CLI_PATH
-          $common = @('--changeset', $env:CS, '--architecture', 'x86_64', '--accept-eula', '--yes', '--verbose')
-          $code = 0
-          function Run($a) {
-            Write-Host "::group::unity $($a -join ' ')"
-            $sw = [Diagnostics.Stopwatch]::StartNew()
-            & $u @a 2>&1 | ForEach-Object { "$_" }
-            $c = $LASTEXITCODE
-            Write-Host "exit $c after $([int]$sw.Elapsed.TotalSeconds)s"
-            Write-Host '::endgroup::'
-            return $c
+          $sampler = Start-Job { $min = [long]::MaxValue; $minD = [long]::MaxValue; while ($true) { $c = (Get-PSDrive C).Free; $d = (Get-PSDrive D).Free; if ($c -lt $min) { $min = $c }; if ($d -lt $minD) { $minD = $d }; "minC=$min minD=$minD" | Set-Content "$env:TEMP\minfree.txt"; Start-Sleep 5 } }
+          if ('${{ matrix.strategy }}' -eq 'aio-on-d') {
+            & $u install-path --set 'D:\Unity\Hub\Editor' 2>&1 | ForEach-Object { Write-Host "$_" }
+            & $u install-path --get 2>&1 | ForEach-Object { Write-Host "$_" }
           }
-          switch ('${{ matrix.strategy }}') {
-            'all-in-one-verbose' {
-              $code = Run (@('install', $env:V) + $common + @('--module', 'windows-server', 'windows-il2cpp', 'android', 'universal-windows-platform', '--child-modules'))
-            }
-            'editor-then-modules' {
-              $code = Run (@('install', $env:V) + $common)
-              if ($code -eq 0) {
-                $code = Run (@('install-modules', '--editor-version', $env:V, '--architecture', 'x86_64', '--accept-eula', '--yes', '--verbose', '--module', 'windows-server', 'windows-il2cpp', 'android', 'universal-windows-platform', '--child-modules'))
-              }
-            }
-            'android-last' {
-              $code = Run (@('install', $env:V) + $common + @('--module', 'windows-server', 'windows-il2cpp', 'universal-windows-platform', '--child-modules'))
-              if ($code -eq 0) {
-                $code = Run @('install-modules', '--editor-version', $env:V, '--architecture', 'x86_64', '--accept-eula', '--yes', '--verbose', '--module', 'android', '--child-modules')
-              }
-            }
-          }
-          "exit=$code" | Out-File $env:GITHUB_STEP_SUMMARY -Append
-          if ($code -ne 0) { exit $code }
-      - name: Dump Hub logs
+          $a = @('install', $env:V, '--changeset', $env:CS, '--architecture', 'x86_64', '--accept-eula', '--yes', '--verbose', '--module', 'windows-server', 'windows-il2cpp', 'android', 'universal-windows-platform', '--child-modules')
+          Write-Host "::group::unity $($a -join ' ')"
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & $u @a 2>&1 | ForEach-Object { Write-Host "$_" }
+          $code = $LASTEXITCODE
+          Write-Host "RESULT exit $code after $([int]$sw.Elapsed.TotalSeconds)s"
+          Write-Host '::endgroup::'
+          Start-Sleep 6
+          Write-Host ("MINFREE " + (Get-Content "$env:TEMP\minfree.txt"))
+          "exit=$code $(Get-Content "$env:TEMP\minfree.txt")" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          if ($code -ne 0) { exit $code }      - name: Dump Hub logs
         if: ${{ always() }}
         shell: pwsh
         run: |
