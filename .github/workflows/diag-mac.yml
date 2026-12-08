@@ -2,8 +2,7 @@ name: diag-mac
 permissions:
   contents: read
 on:
-  push:
-    branches: [diag/hub-log]
+  workflow_dispatch:
 jobs:
   install:
     name: ${{ matrix.strategy }} ${{ matrix.attempt }}
