@@ -6,32 +6,74 @@ on:
     branches: [diag/hub-log]
 jobs:
   install:
-    name: ${{ matrix.unity-version }} ${{ matrix.attempt }}
+    name: ${{ matrix.strategy }} ${{ matrix.attempt }}
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        unity-version: ['6000.7', '7000.0']
+        strategy: [all-in-one-verbose, editor-then-modules, android-last]
         attempt: [1, 2, 3, 4]
+    env:
+      V: 6000.7.0b11
+      CS: 9a8d8be46479
     steps:
       - uses: actions/checkout@v7
       - uses: ./
         with:
           version-file: None
-          unity-version: ${{ matrix.unity-version }}
-          build-targets: StandaloneWindows64, Android, WSAPlayer
-          modules: windows-server
-          channels: f,b,a
+          unity-version: None
+          build-targets: None
+          modules: None
+      - name: Install
+        shell: pwsh
+        run: |
+          Get-PSDrive C, D | Format-Table Name, Used, Free
+          $u = $env:UNITY_CLI_PATH
+          $common = @('--changeset', $env:CS, '--architecture', 'x86_64', '--accept-eula', '--yes', '--verbose')
+          $code = 0
+          function Run($a) {
+            Write-Host "::group::unity $($a -join ' ')"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            & $u @a 2>&1 | ForEach-Object { "$_" }
+            $c = $LASTEXITCODE
+            Write-Host "exit $c after $([int]$sw.Elapsed.TotalSeconds)s"
+            Write-Host '::endgroup::'
+            return $c
+          }
+          switch ('${{ matrix.strategy }}') {
+            'all-in-one-verbose' {
+              $code = Run (@('install', $env:V) + $common + @('--module', 'windows-server', 'windows-il2cpp', 'android', 'universal-windows-platform', '--child-modules'))
+            }
+            'editor-then-modules' {
+              $code = Run (@('install', $env:V) + $common)
+              if ($code -eq 0) {
+                $code = Run (@('install-modules', '--editor-version', $env:V, '--architecture', 'x86_64', '--accept-eula', '--yes', '--verbose', '--module', 'windows-server', 'windows-il2cpp', 'android', 'universal-windows-platform', '--child-modules'))
+              }
+            }
+            'android-last' {
+              $code = Run (@('install', $env:V) + $common + @('--module', 'windows-server', 'windows-il2cpp', 'universal-windows-platform', '--child-modules'))
+              if ($code -eq 0) {
+                $code = Run @('install-modules', '--editor-version', $env:V, '--architecture', 'x86_64', '--accept-eula', '--yes', '--verbose', '--module', 'android', '--child-modules')
+              }
+            }
+          }
+          "exit=$code" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          if ($code -ne 0) { exit $code }
       - name: Dump Hub logs
         if: ${{ always() }}
         shell: pwsh
         run: |
+          Get-PSDrive C, D | Format-Table Name, Used, Free
           $dir = Join-Path $env:APPDATA 'UnityHub\logs'
-          Get-ChildItem $dir -ErrorAction SilentlyContinue | Format-Table Name, Length, LastWriteTime
           foreach ($f in Get-ChildItem $dir -File -ErrorAction SilentlyContinue) {
             "::group::$($f.Name)"
             Get-Content $f.FullName -Tail 400
             '::endgroup::'
           }
-          if ($env:UNITY_CLI_PATH) { "::group::unity logs"; & $env:UNITY_CLI_PATH logs 2>&1 | Select-Object -Last 300; '::endgroup::' }
+          "::group::installer temp files"
+          Get-ChildItem $env:TEMP -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'log|install' -and $_.Length -gt 0 } | Sort-Object LastWriteTime -Descending | Select-Object -First 40 FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 300
+          '::endgroup::'
+          "::group::Application event log (installer errors)"
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2; StartTime = (Get-Date).AddMinutes(-40) } -ErrorAction SilentlyContinue | Select-Object -First 30 TimeCreated, ProviderName, Id, @{n='m';e={$_.Message -replace "\s+", ' '}} | Format-List | Out-String -Width 300
+          '::endgroup::'
