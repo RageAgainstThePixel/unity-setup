@@ -39529,6 +39529,525 @@ var require_elf = __commonJS({
   }
 });
 
+// node_modules/@rage-against-the-pixel/unity-cli/dist/editor-uninstall.js
+var require_editor_uninstall = __commonJS({
+  "node_modules/@rage-against-the-pixel/unity-cli/dist/editor-uninstall.js"(exports2) {
+    "use strict";
+    var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m, k, k2) {
+      if (k2 === void 0) k2 = k;
+      var desc = Object.getOwnPropertyDescriptor(m, k);
+      if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+        desc = { enumerable: true, get: function() {
+          return m[k];
+        } };
+      }
+      Object.defineProperty(o, k2, desc);
+    }) : (function(o, m, k, k2) {
+      if (k2 === void 0) k2 = k;
+      o[k2] = m[k];
+    }));
+    var __setModuleDefault = exports2 && exports2.__setModuleDefault || (Object.create ? (function(o, v) {
+      Object.defineProperty(o, "default", { enumerable: true, value: v });
+    }) : function(o, v) {
+      o["default"] = v;
+    });
+    var __importStar = exports2 && exports2.__importStar || /* @__PURE__ */ (function() {
+      var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function(o2) {
+          var ar = [];
+          for (var k in o2) if (Object.prototype.hasOwnProperty.call(o2, k)) ar[ar.length] = k;
+          return ar;
+        };
+        return ownKeys(o);
+      };
+      return function(mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) {
+          for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        }
+        __setModuleDefault(result, mod);
+        return result;
+      };
+    })();
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.DefaultEditorUninstallDeps = void 0;
+    exports2.IsEditorNotFound = IsEditorNotFound;
+    exports2.EditorInstallRoot = EditorInstallRoot;
+    exports2.AssertEditorLayout = AssertEditorLayout;
+    exports2.UninstallEditorFromDisk = UninstallEditorFromDisk;
+    exports2.HubDataDirectory = HubDataDirectory;
+    exports2.DefaultHubInstallPath = DefaultHubInstallPath;
+    exports2.EditorSearchDirectories = EditorSearchDirectories;
+    exports2.FindEditorOnDisk = FindEditorOnDisk;
+    var child_process_1 = require("child_process");
+    var fs9 = __importStar(require("fs"));
+    var os8 = __importStar(require("os"));
+    var path8 = __importStar(require("path"));
+    var logging_1 = require_logging();
+    var unity_installer_1 = require_unity_installer();
+    exports2.DefaultEditorUninstallDeps = {
+      platform: process.platform,
+      run: (command, args) => new Promise((resolve3, reject) => {
+        const child2 = (0, child_process_1.spawn)(command, args, { shell: false, stdio: "inherit", windowsHide: true });
+        child2.once("error", reject);
+        child2.once("close", (code) => resolve3(code ?? 1));
+      }),
+      exists: (target) => fs9.existsSync(target),
+      remove: (target) => fs9.promises.rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 1e3 }),
+      delay: (ms) => new Promise((resolve3) => setTimeout(resolve3, ms)),
+      isRoot: () => typeof process.getuid === "function" && process.getuid() === 0
+    };
+    function IsEditorNotFound(output) {
+      return /No editor found/i.test(output);
+    }
+    function EditorInstallRoot(editorPath, platform2 = process.platform) {
+      const p = platform2 === "win32" ? path8.win32 : path8.posix;
+      const levels = platform2 === "darwin" ? 4 : 2;
+      let root = p.normalize(editorPath);
+      for (let i = 0; i < levels; i++) {
+        root = p.dirname(root);
+      }
+      return root;
+    }
+    function AssertEditorLayout(editorPath, platform2 = process.platform) {
+      const p = platform2 === "win32" ? path8.win32 : path8.posix;
+      const parts = p.normalize(editorPath).split(/[\\/]+/);
+      const tail = (count2) => parts.slice(-count2).join("/");
+      const fold = (value) => platform2 === "win32" || platform2 === "darwin" ? value.toLowerCase() : value;
+      const expected = platform2 === "win32" ? "Editor/Unity.exe" : platform2 === "darwin" ? "Unity.app/Contents/MacOS/Unity" : "Editor/Unity";
+      const count = expected.split("/").length;
+      if (parts.length <= count + 1 || fold(tail(count)) !== fold(expected)) {
+        throw new Error(`Not a Unity Editor executable in its install folder (expected .../${expected}): ${editorPath}`);
+      }
+    }
+    function isVersionFolder(folder, platform2) {
+      const p = platform2 === "win32" ? path8.win32 : path8.posix;
+      return /\d+\.\d+\.\d+/.test(p.basename(folder));
+    }
+    async function UninstallEditorFromDisk(editorPath, deps = exports2.DefaultEditorUninstallDeps, timeoutMs = 10 * 60 * 1e3) {
+      const logger8 = logging_1.Logger.instance;
+      const p = deps.platform === "win32" ? path8.win32 : path8.posix;
+      AssertEditorLayout(editorPath, deps.platform);
+      const root = EditorInstallRoot(editorPath, deps.platform);
+      if (deps.platform === "win32") {
+        const editorDir = p.dirname(editorPath);
+        const target = isVersionFolder(root, deps.platform) ? root : editorDir;
+        const uninstaller = p.join(editorDir, "Uninstall.exe");
+        if (deps.exists(uninstaller)) {
+          logger8.info(`Running ${uninstaller} /S`);
+          const exitCode2 = await deps.run(uninstaller, ["/S"]);
+          if (exitCode2 !== 0) {
+            logger8.warn(`${uninstaller} exited with code ${exitCode2}`);
+          }
+          const deadline = Date.now() + timeoutMs;
+          while (deps.exists(editorPath) && Date.now() < deadline) {
+            await deps.delay(1e3);
+          }
+        } else {
+          logger8.warn(`No uninstaller at ${uninstaller}; removing ${target}`);
+        }
+        if (deps.exists(target)) {
+          await deps.remove(target);
+        }
+        if (deps.exists(target)) {
+          throw new Error(`Failed to uninstall the Unity Editor: ${target} still exists.`);
+        }
+        logger8.info(`Uninstalled the Unity Editor at ${target}`);
+        return;
+      }
+      if (!isVersionFolder(root, deps.platform)) {
+        throw new Error(`Refusing to remove ${root}: its name has no editor version.`);
+      }
+      const [command, args] = deps.isRoot() ? ["rm", ["-rf", root]] : ["sudo", ["rm", "-rf", root]];
+      logger8.info(`${command} ${args.join(" ")}`);
+      const exitCode = await deps.run(command, [...args]);
+      if (exitCode !== 0 || deps.exists(root)) {
+        throw new Error(`Failed to uninstall the Unity Editor: ${root} still exists (exit code ${exitCode}).`);
+      }
+      logger8.info(`Uninstalled the Unity Editor at ${root}`);
+    }
+    function HubDataDirectory(platform2 = process.platform, env = process.env) {
+      switch (platform2) {
+        case "win32":
+          return path8.join(env.APPDATA || path8.join(os8.homedir(), "AppData", "Roaming"), "UnityHub");
+        case "darwin":
+          return path8.join(os8.homedir(), "Library", "Application Support", "UnityHub");
+        default:
+          return path8.join(env.XDG_CONFIG_HOME || path8.join(os8.homedir(), ".config"), "UnityHub");
+      }
+    }
+    function DefaultHubInstallPath(platform2 = process.platform, env = process.env) {
+      switch (platform2) {
+        case "win32":
+          return path8.join(env.ProgramFiles || "C:\\Program Files", "Unity", "Hub", "Editor");
+        case "darwin":
+          return "/Applications/Unity/Hub/Editor";
+        default:
+          return path8.join(os8.homedir(), "Unity", "Hub", "Editor");
+      }
+    }
+    function readJson(file) {
+      try {
+        return JSON.parse(fs9.readFileSync(file, "utf-8"));
+      } catch {
+        return void 0;
+      }
+    }
+    function EditorSearchDirectories(extra, hubDataDir = HubDataDirectory()) {
+      const secondary = readJson(path8.join(hubDataDir, "secondaryInstallPath.json"));
+      const dirs = [...extra, typeof secondary === "string" ? secondary : void 0, DefaultHubInstallPath()];
+      const seen = /* @__PURE__ */ new Set();
+      return dirs.filter((dir) => {
+        if (!dir) {
+          return false;
+        }
+        const key = path8.resolve(dir).toLowerCase();
+        if (seen.has(key)) {
+          return false;
+        }
+        seen.add(key);
+        return true;
+      });
+    }
+    function FindEditorOnDisk(version3, architecture, searchDirs, hubDataDir = HubDataDirectory()) {
+      const arch3 = architecture?.toLowerCase();
+      const matches = (editorPath) => {
+        if (!editorPath) {
+          return false;
+        }
+        if (!arch3) {
+          return true;
+        }
+        const architectures = (0, unity_installer_1.getExecutableArchitectures)(editorPath);
+        return !architectures || architectures.some((a) => a.toLowerCase() === arch3);
+      };
+      const hubList = readJson(path8.join(hubDataDir, "editors-v2.json"));
+      for (const entry of Array.isArray(hubList?.data) ? hubList.data : []) {
+        if (entry?.version !== version3 || arch3 && entry.architecture && entry.architecture.toLowerCase() !== arch3) {
+          continue;
+        }
+        const location = Array.isArray(entry.location) ? entry.location[0] : entry.location;
+        const editorPath = (0, unity_installer_1.resolveEditorExecutable)(location);
+        if (matches(editorPath)) {
+          return editorPath;
+        }
+      }
+      const folders = [
+        ...arch3 ? [`${version3}-${arch3}`] : ["x86_64", "arm64"].map((a) => `${version3}-${a}`),
+        version3,
+        `Unity ${version3}`
+      ];
+      for (const dir of searchDirs) {
+        for (const folder of folders) {
+          const editorPath = (0, unity_installer_1.resolveEditorExecutable)(path8.join(dir, folder));
+          if (matches(editorPath)) {
+            return editorPath;
+          }
+        }
+      }
+      return void 0;
+    }
+  }
+});
+
+// node_modules/@rage-against-the-pixel/unity-cli/dist/hub-logs.js
+var require_hub_logs = __commonJS({
+  "node_modules/@rage-against-the-pixel/unity-cli/dist/hub-logs.js"(exports2) {
+    "use strict";
+    var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m, k, k2) {
+      if (k2 === void 0) k2 = k;
+      var desc = Object.getOwnPropertyDescriptor(m, k);
+      if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+        desc = { enumerable: true, get: function() {
+          return m[k];
+        } };
+      }
+      Object.defineProperty(o, k2, desc);
+    }) : (function(o, m, k, k2) {
+      if (k2 === void 0) k2 = k;
+      o[k2] = m[k];
+    }));
+    var __setModuleDefault = exports2 && exports2.__setModuleDefault || (Object.create ? (function(o, v) {
+      Object.defineProperty(o, "default", { enumerable: true, value: v });
+    }) : function(o, v) {
+      o["default"] = v;
+    });
+    var __importStar = exports2 && exports2.__importStar || /* @__PURE__ */ (function() {
+      var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function(o2) {
+          var ar = [];
+          for (var k in o2) if (Object.prototype.hasOwnProperty.call(o2, k)) ar[ar.length] = k;
+          return ar;
+        };
+        return ownKeys(o);
+      };
+      return function(mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) {
+          for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        }
+        __setModuleDefault(result, mod);
+        return result;
+      };
+    })();
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.HubLogDirectory = HubLogDirectory;
+    exports2.ParseHubLogLine = ParseHubLogLine;
+    exports2.FormatHubLogEntry = FormatHubLogEntry;
+    exports2.ReadHubLogTail = ReadHubLogTail;
+    exports2.SummarizeHubErrors = SummarizeHubErrors;
+    exports2.ReportHubLogOnFailure = ReportHubLogOnFailure;
+    exports2.EntriesOfLastInvocation = EntriesOfLastInvocation;
+    var fs9 = __importStar(require("fs"));
+    var path8 = __importStar(require("path"));
+    var editor_uninstall_1 = require_editor_uninstall();
+    var logging_1 = require_logging();
+    var utilities_1 = require_utilities();
+    var HUB_CLI_LOG_NAME = "cli-log.json";
+    var MAX_TAIL_BYTES = 256 * 1024;
+    var MAX_TAIL_LINES = 80;
+    var MAX_LINE_LENGTH = 1500;
+    var SECRET_KEY_PATTERN = /token|password|passwd|secret|authorization|cookie|credential|api[-_]?key|session/i;
+    function HubLogDirectory(platform2 = process.platform, env = process.env) {
+      return path8.join((0, editor_uninstall_1.HubDataDirectory)(platform2, env), "logs");
+    }
+    function redactObject(value, depth = 0) {
+      if (depth > 6 || value === null || typeof value !== "object") {
+        return value;
+      }
+      if (Array.isArray(value)) {
+        return value.map((item) => redactObject(item, depth + 1));
+      }
+      const result = {};
+      for (const [key, item] of Object.entries(value)) {
+        result[key] = SECRET_KEY_PATTERN.test(key) ? "*****" : redactObject(item, depth + 1);
+      }
+      return result;
+    }
+    function ParseHubLogLine(line) {
+      const text = line.trim();
+      if (text.length === 0) {
+        return void 0;
+      }
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const safe = redactObject(parsed);
+          const context3 = safe.context === void 0 ? "" : ` ${JSON.stringify(safe.context)}`;
+          return {
+            level: String(safe.level ?? "info"),
+            time: String(safe.time ?? ""),
+            module: String(safe.moduleName ?? ""),
+            message: `${String(safe.msg ?? "")}${context3}`
+          };
+        }
+      } catch {
+      }
+      return { level: "info", time: "", module: "", message: text };
+    }
+    function FormatHubLogEntry(entry) {
+      const line = `${entry.time} ${entry.level} ${entry.module} ${entry.message}`.trim();
+      const safe = (0, utilities_1.SanitizeLogText)(line);
+      return safe.length > MAX_LINE_LENGTH ? `${safe.slice(0, MAX_LINE_LENGTH)}...` : safe;
+    }
+    function ReadHubLogTail(directory = HubLogDirectory(), maxLines = MAX_TAIL_LINES) {
+      const file = path8.join(directory, HUB_CLI_LOG_NAME);
+      let fd;
+      try {
+        fd = fs9.openSync(file, "r");
+        const size = fs9.fstatSync(fd).size;
+        const length = Math.min(size, MAX_TAIL_BYTES);
+        const buffer3 = Buffer.alloc(length);
+        fs9.readSync(fd, buffer3, 0, length, size - length);
+        const lines = buffer3.toString("utf-8").split(/\r?\n/);
+        if (size > length) {
+          lines.shift();
+        }
+        return lines.map(ParseHubLogLine).filter((entry) => entry !== void 0).slice(-maxLines);
+      } catch {
+        return [];
+      } finally {
+        if (fd !== void 0) {
+          try {
+            fs9.closeSync(fd);
+          } catch {
+          }
+        }
+      }
+    }
+    function SummarizeHubErrors(entries, maxMessages = 3) {
+      const seen = /* @__PURE__ */ new Set();
+      const messages = [];
+      for (const entry of entries) {
+        if (entry.level !== "error") {
+          continue;
+        }
+        if (/Blocked because parent item/i.test(entry.message)) {
+          continue;
+        }
+        const message = FormatHubLogEntry({ ...entry, time: "", level: "", module: "" });
+        if (!seen.has(message)) {
+          seen.add(message);
+          messages.push(message);
+        }
+      }
+      return messages.slice(0, maxMessages);
+    }
+    function ReportHubLogOnFailure(command, directory = HubLogDirectory()) {
+      const logger8 = logging_1.Logger.instance;
+      const entries = ReadHubLogTail(directory);
+      if (entries.length === 0) {
+        logger8.warn(`No Unity Hub log was found in ${directory}`);
+        return [];
+      }
+      logger8.startGroup(`Unity Hub log after "${command}" failed (${path8.join(directory, HUB_CLI_LOG_NAME)})`);
+      for (const entry of entries) {
+        logger8.info(FormatHubLogEntry(entry));
+      }
+      logger8.endGroup();
+      return SummarizeHubErrors(EntriesOfLastInvocation(entries, command));
+    }
+    function EntriesOfLastInvocation(entries, command) {
+      const marker2 = `"command":"${command}`;
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const message = entries[i]?.message ?? "";
+        if (message.startsWith("CLI invocation started") && message.includes(marker2)) {
+          return entries.slice(i);
+        }
+      }
+      return [...entries];
+    }
+  }
+});
+
+// node_modules/@rage-against-the-pixel/unity-cli/dist/install-disk.js
+var require_install_disk = __commonJS({
+  "node_modules/@rage-against-the-pixel/unity-cli/dist/install-disk.js"(exports2) {
+    "use strict";
+    var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m, k, k2) {
+      if (k2 === void 0) k2 = k;
+      var desc = Object.getOwnPropertyDescriptor(m, k);
+      if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+        desc = { enumerable: true, get: function() {
+          return m[k];
+        } };
+      }
+      Object.defineProperty(o, k2, desc);
+    }) : (function(o, m, k, k2) {
+      if (k2 === void 0) k2 = k;
+      o[k2] = m[k];
+    }));
+    var __setModuleDefault = exports2 && exports2.__setModuleDefault || (Object.create ? (function(o, v) {
+      Object.defineProperty(o, "default", { enumerable: true, value: v });
+    }) : function(o, v) {
+      o["default"] = v;
+    });
+    var __importStar = exports2 && exports2.__importStar || /* @__PURE__ */ (function() {
+      var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function(o2) {
+          var ar = [];
+          for (var k in o2) if (Object.prototype.hasOwnProperty.call(o2, k)) ar[ar.length] = k;
+          return ar;
+        };
+        return ownKeys(o);
+      };
+      return function(mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) {
+          for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        }
+        __setModuleDefault(result, mod);
+        return result;
+      };
+    })();
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.FREE_SPACE_MARGIN_BYTES = exports2.ANDROID_CHILD_MODULES_BYTES = exports2.EDITOR_BASE_BYTES = void 0;
+    exports2.SizeToBytes = SizeToBytes;
+    exports2.EstimateInstallBytes = EstimateInstallBytes;
+    exports2.FreeBytes = FreeBytes;
+    exports2.WindowsDriveRoots = WindowsDriveRoots;
+    exports2.ChooseInstallRoot = ChooseInstallRoot;
+    var fs9 = __importStar(require("fs"));
+    var path8 = __importStar(require("path"));
+    var GIB = 1024 * 1024 * 1024;
+    exports2.EDITOR_BASE_BYTES = 10 * GIB;
+    exports2.ANDROID_CHILD_MODULES_BYTES = 5 * GIB;
+    exports2.FREE_SPACE_MARGIN_BYTES = 8 * GIB;
+    var UNIT_BYTES = {
+      BYTE: 1,
+      KILOBYTE: 1024,
+      MEGABYTE: 1024 * 1024,
+      GIGABYTE: GIB
+    };
+    function SizeToBytes(size) {
+      const multiplier = UNIT_BYTES[String(size?.unit ?? "BYTE").toUpperCase()];
+      return typeof size?.value === "number" && multiplier !== void 0 ? size.value * multiplier : 0;
+    }
+    function EstimateInstallBytes(modules, requested, includeEditor) {
+      let total = includeEditor ? exports2.EDITOR_BASE_BYTES : 0;
+      for (const id of requested) {
+        const module3 = modules?.find((candidate) => candidate.id === id);
+        total += SizeToBytes(module3?.downloadSize) + SizeToBytes(module3?.installedSize);
+      }
+      if (requested.includes("android")) {
+        total += exports2.ANDROID_CHILD_MODULES_BYTES;
+      }
+      return total;
+    }
+    function FreeBytes(target) {
+      let current = path8.resolve(target);
+      for (let i = 0; i < 64; i++) {
+        if (fs9.existsSync(current)) {
+          try {
+            const stats = fs9.statfsSync(current);
+            return Number(stats.bavail) * Number(stats.bsize);
+          } catch {
+            return void 0;
+          }
+        }
+        const parent = path8.dirname(current);
+        if (parent === current) {
+          return void 0;
+        }
+        current = parent;
+      }
+      return void 0;
+    }
+    function WindowsDriveRoots(exists2 = fs9.existsSync) {
+      const roots = [];
+      for (let code = "C".charCodeAt(0); code <= "Z".charCodeAt(0); code++) {
+        const root = `${String.fromCharCode(code)}:\\`;
+        if (exists2(root)) {
+          roots.push(root);
+        }
+      }
+      return roots;
+    }
+    function ChooseInstallRoot(currentInstallPath, requiredBytes, roots, free = FreeBytes) {
+      const currentFree = free(currentInstallPath);
+      const needed = requiredBytes + exports2.FREE_SPACE_MARGIN_BYTES;
+      if (currentFree === void 0 || currentFree >= needed) {
+        return void 0;
+      }
+      const currentRoot = path8.parse(path8.resolve(currentInstallPath)).root.toLowerCase();
+      let best;
+      for (const root of roots) {
+        if (root.toLowerCase() === currentRoot) {
+          continue;
+        }
+        const rootFree = free(root);
+        if (rootFree !== void 0 && rootFree >= needed && (!best || rootFree > best.free)) {
+          best = { root, free: rootFree };
+        }
+      }
+      return best ? { installPath: path8.join(best.root, "Unity", "Hub", "Editor"), currentFree, chosenFree: best.free } : void 0;
+    }
+  }
+});
+
 // node_modules/@rage-against-the-pixel/unity-cli/dist/unity-installer.js
 var require_unity_installer = __commonJS({
   "node_modules/@rage-against-the-pixel/unity-cli/dist/unity-installer.js"(exports2) {
@@ -39588,6 +40107,9 @@ var require_unity_installer = __commonJS({
     var unity_cli_1 = require_unity_cli();
     var process_tracker_1 = require_process_tracker();
     var elf_1 = require_elf();
+    var hub_logs_1 = require_hub_logs();
+    var editor_uninstall_1 = require_editor_uninstall();
+    var install_disk_1 = require_install_disk();
     var utilities_1 = require_utilities();
     var unity_releases_api_1 = require_dist4();
     var RETRYABLE_EXIT_CODES = [7, 9, 14];
@@ -39775,6 +40297,7 @@ ${fallbackError}`);
           if (process.platform === "linux") {
             await this.installLinuxDependencies(unityVersion);
           }
+          await this.useRoomyInstallDrive(cli, requestedModules, info2.moduleInfo);
           this.logger.ci(`Installing Unity ${unityVersion.toString()}...`);
           const args = ["install", unityVersion.version];
           if (unityVersion.changeset) {
@@ -39829,7 +40352,9 @@ ${result.stdout}${result.stderr}`);
         }
         if (result.exitCode !== 0) {
           const retryable = RETRYABLE_EXIT_CODES.includes(result.exitCode) ? "retryable " : "";
-          throw new unity_cli_1.UnityCliError(`unity ${args.join(" ")} failed with ${retryable}exit code ${result.exitCode}`, result.exitCode, (0, unity_cli_1.HasErrorAnnotation)(`${result.stdout}
+          const reasons = (0, hub_logs_1.ReportHubLogOnFailure)(args[0] ?? "install");
+          const reason = reasons.length > 0 ? `: ${reasons.join("; ")}` : "";
+          throw new unity_cli_1.UnityCliError(`unity ${args.join(" ")} failed with ${retryable}exit code ${result.exitCode}${reason}`, result.exitCode, (0, unity_cli_1.HasErrorAnnotation)(`${result.stdout}
 ${result.stderr}`));
         }
       }
@@ -39840,7 +40365,34 @@ ${result.stderr}`));
       async getEditorInfo(cli, unityVersion) {
         const { exitCode, envelope } = await cli.RunJson(["editors", "info", unityVersion.version]);
         const warnings = Array.isArray(envelope?.warnings) ? envelope.warnings : [];
-        return { modules: exitCode === 0 ? envelope?.data?.modules?.map((module3) => module3.id) : void 0, warnings };
+        const moduleInfo = exitCode === 0 ? envelope?.data?.modules : void 0;
+        return { modules: moduleInfo?.map((module3) => module3.id), moduleInfo, warnings };
+      }
+      /**
+       * Moves editor installs to the drive with room when the default one is too small for this install. A full drive
+       * fails the module installers with "Error happened while executing the installer", and hosted Windows runners keep
+       * about 28 GB free on C:, which an editor with the Android, UWP and Windows modules can use up.
+       * Only the default folder is moved; a folder chosen with --install-path or the CLI stays.
+       */
+      async useRoomyInstallDrive(cli, requestedModules, moduleInfo) {
+        if (process.platform !== "win32") {
+          return;
+        }
+        try {
+          const current = await cli.GetInstallPath();
+          if (path8.resolve(current).toLowerCase() !== path8.resolve((0, editor_uninstall_1.DefaultHubInstallPath)()).toLowerCase()) {
+            return;
+          }
+          const choice = (0, install_disk_1.ChooseInstallRoot)(current, (0, install_disk_1.EstimateInstallBytes)(moduleInfo, requestedModules, true), (0, install_disk_1.WindowsDriveRoots)());
+          if (!choice) {
+            return;
+          }
+          const gb = (bytes) => (bytes / (1024 * 1024 * 1024)).toFixed(1);
+          this.logger.info(`${current} has ${gb(choice.currentFree)} GB free, too little for this install. Installing editors to ${choice.installPath} (${gb(choice.chosenFree)} GB free) instead.`);
+          await cli.SetInstallPath(choice.installPath);
+        } catch (error2) {
+          this.logger.warn(`Could not check the free disk space for the install: ${error2}`);
+        }
       }
       /**
        * Stops on a Unity Security Alert unless it is allowed. The official CLI's own security warning is printed as it

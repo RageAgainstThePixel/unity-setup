@@ -3,7 +3,7 @@ on:
   schedule:
     - cron: '0 8 2 * *' # monthly: the older editors, which no longer change
   push:
-    branches: [main]
+    branches: [main, diag/hub-log]
   pull_request:
     branches: ['*']
     types: [opened, synchronize, reopened, ready_for_review]
