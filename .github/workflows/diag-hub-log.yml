@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        strategy: [aio-default, aio-on-d]
-        attempt: [1, 2, 3, 4, 5, 6]
+        strategy: [aio-on-d]
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       V: 6000.7.0b11
       CS: 9a8d8be46479
@@ -32,6 +32,7 @@ jobs:
           $u = $env:UNITY_CLI_PATH
           $sampler = Start-Job { $min = [long]::MaxValue; $minD = [long]::MaxValue; while ($true) { $c = (Get-PSDrive C).Free; $d = (Get-PSDrive D).Free; if ($c -lt $min) { $min = $c }; if ($d -lt $minD) { $minD = $d }; "minC=$min minD=$minD" | Set-Content "$env:TEMP\minfree.txt"; Start-Sleep 5 } }
           if ('${{ matrix.strategy }}' -eq 'aio-on-d') {
+            New-Item -ItemType Directory -Force 'D:\Unity\Hub\Editor' | Out-Null
             & $u install-path --set 'D:\Unity\Hub\Editor' 2>&1 | ForEach-Object { Write-Host "$_" }
             & $u install-path --get 2>&1 | ForEach-Object { Write-Host "$_" }
           }
