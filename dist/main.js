@@ -32166,6 +32166,7 @@ var require_utilities = __commonJS({
       };
     })();
     Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.HttpStatusError = void 0;
     exports2.ResolveGlobToPath = ResolveGlobToPath2;
     exports2.ResolvePathCandidates = ResolvePathCandidates;
     exports2.PromptForSecretInput = PromptForSecretInput;
@@ -32178,6 +32179,8 @@ var require_utilities = __commonJS({
     exports2.extractZipNative = extractZipNative;
     exports2.HttpsGetText = HttpsGetText;
     exports2.IsTransientNetworkError = IsTransientNetworkError;
+    exports2.RetryApiCall = RetryApiCall;
+    exports2.FetchText = FetchText;
     exports2.RetryTransient = RetryTransient;
     exports2.Sha256FileHex = Sha256FileHex;
     exports2.DownloadFile = DownloadFile;
@@ -32476,12 +32479,45 @@ ${output}` : "";
     }
     var TRANSIENT_NETWORK_CODES = /* @__PURE__ */ new Set(["ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "ECONNREFUSED", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"]);
     function IsTransientNetworkError(error2) {
-      const code = error2?.code;
+      const status = error2?.status;
+      if (typeof status === "number") {
+        return status === 408 || status === 429 || status >= 500;
+      }
+      const code = error2?.code ?? error2?.cause?.code;
       if (typeof code === "string" && TRANSIENT_NETWORK_CODES.has(code)) {
         return true;
       }
       const message = error2 instanceof Error ? error2.message : String(error2);
-      return /^(Error: )?aborted$/.test(message.trim()) || /socket hang up|timed out|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|HTTP (?:408|429|5\d\d)\b/i.test(message);
+      return /^(Error: )?aborted$/.test(message.trim()) || /fetch failed|socket hang up|timed out|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|HTTP (?:408|429|5\d\d)\b/i.test(message);
+    }
+    var HttpStatusError = class extends Error {
+      status;
+      constructor(message, status) {
+        super(message);
+        this.status = status;
+        this.name = "HttpStatusError";
+      }
+    };
+    exports2.HttpStatusError = HttpStatusError;
+    async function RetryApiCall(description, call, options = {}) {
+      return RetryTransient(description, async () => {
+        const result = await call();
+        if (result.error) {
+          const status = result.response?.status ?? result.error.status;
+          throw new HttpStatusError(`${description} failed: ${typeof status === "number" ? `HTTP ${status}: ` : ""}${JSON.stringify(result.error, null, 2)}`, typeof status === "number" ? status : 0);
+        }
+        return result.data;
+      }, options);
+    }
+    async function FetchText(url2, options = {}) {
+      return RetryTransient(`GET ${url2}`, async () => {
+        const response = await fetch(url2);
+        const text = await response.text();
+        if (!response.ok) {
+          throw new HttpStatusError(`GET ${url2} failed: HTTP ${response.status}`, response.status);
+        }
+        return text;
+      }, options);
     }
     async function RetryTransient(description, operation, options = {}) {
       const attempts = Math.max(1, options.attempts ?? 4);
@@ -37191,6 +37227,7 @@ var require_unity_security = __commonJS({
     exports2.QuoteShellArgument = QuoteShellArgument;
     var logging_1 = require_logging();
     var unity_version_1 = require_unity_version();
+    var utilities_1 = require_utilities();
     var unity_releases_api_1 = require_dist4();
     exports2.SECURITY_ALERT_TITLE = "Unity Security Alert";
     var PAGE_SIZE = 25;
@@ -37442,13 +37479,10 @@ var require_unity_security = __commonJS({
     }
     async function getReleases(query) {
       const releasesClient = new unity_releases_api_1.UnityReleasesClient();
-      const { data, error: error2 } = await releasesClient.api.Release.getUnityReleases({
+      const data = await (0, utilities_1.RetryApiCall)("the Unity Releases API", () => releasesClient.api.Release.getUnityReleases({
         url: "/unity/editor/release/v1/releases",
         query
-      });
-      if (error2) {
-        throw new Error(`the Unity Releases API returned ${JSON.stringify(error2)}`);
-      }
+      }));
       return data?.results ?? [];
     }
     function getPlatform() {
@@ -40376,7 +40410,7 @@ ${fallbackError}`);
             "--child-modules",
             "--accept-eula",
             "--yes"
-          ]);
+          ], { version: unityVersion.version, architecture: unityVersion.architecture.toLowerCase(), modules: requestedModules });
         }
         if (unityVersion.isGreaterThanOrEqualTo("6000.0.0")) {
           const result = await cli.Run(["terms", "accept", unityVersion.version, "--architecture", unityVersion.architecture.toLowerCase(), "--yes"]);
@@ -40387,7 +40421,7 @@ ${result.stdout}${result.stderr}`);
         }
         return editorPath;
       }
-      async execWithRetry(cli, args) {
+      async execWithRetry(cli, args, verify) {
         let result = await cli.Run(args, { stream: true });
         if (RETRYABLE_EXIT_CODES.includes(result.exitCode)) {
           this.logger.warn(`unity ${args[0]} failed with exit code ${result.exitCode}, retrying...`);
@@ -40401,6 +40435,7 @@ ${result.stdout}${result.stderr}`);
           }
         }
         if (result.exitCode !== 0 && args[0] === "install-modules" && `${result.stdout}${result.stderr}`.includes("No modules found to install")) {
+          await this.verifyModulesInstalled(cli, verify);
           this.logger.info("The requested modules are already installed.");
           return;
         }
@@ -40410,6 +40445,33 @@ ${result.stdout}${result.stderr}`);
           const reason = reasons.length > 0 ? `: ${reasons.join("; ")}` : "";
           throw new unity_cli_1.UnityCliError(`unity ${args.join(" ")} failed with ${retryable}exit code ${result.exitCode}${reason}`, result.exitCode, (0, unity_cli_1.HasErrorAnnotation)(`${result.stdout}
 ${result.stderr}`));
+        }
+      }
+      /**
+       * Fails when the CLI reports a requested module as not installed. `unity modules list` marks each module of an
+       * installed editor; when it gives no such mark, the module state cannot be checked and the install stands.
+       */
+      async verifyModulesInstalled(cli, verify) {
+        if (!verify || verify.modules.length === 0) {
+          return;
+        }
+        const { exitCode, envelope } = await cli.RunJson(["modules", "list", verify.version, "--architecture", verify.architecture]);
+        const data = envelope?.data;
+        const entries = Array.isArray(data) ? data : data?.modules;
+        if (exitCode !== 0 || !Array.isArray(entries)) {
+          this.logger.debug(`Could not list the modules of Unity ${verify.version} to confirm them (exit code ${exitCode})`);
+          return;
+        }
+        const missing = [];
+        for (const id of verify.modules) {
+          const entry = entries.find((module3) => module3.id === id);
+          const flag = entry && ["installed", "isInstalled", "selected"].map((key) => entry[key]).find((value) => typeof value === "boolean");
+          if (flag === false) {
+            missing.push(id);
+          }
+        }
+        if (missing.length > 0) {
+          throw new unity_cli_1.UnityCliError(`unity install-modules found nothing to install, but ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} not installed for Unity ${verify.version}`, INSTALL_FAILED_EXIT_CODE, false);
         }
       }
       /**
@@ -40657,13 +40719,10 @@ ${result.stderr}`));
       static async getReleaseIntegrity(unityVersion) {
         const integrity = /* @__PURE__ */ new Map();
         const releasesClient = new unity_releases_api_1.UnityReleasesClient();
-        const { data, error: error2 } = await releasesClient.api.Release.getUnityReleases({
+        const data = await (0, utilities_1.RetryApiCall)(`Reading the checksums for Unity ${unityVersion.version}`, () => releasesClient.api.Release.getUnityReleases({
           url: "/unity/editor/release/v1/releases",
           query: { version: unityVersion.version, limit: 5 }
-        });
-        if (error2) {
-          throw new Error(`Failed to read the checksums for Unity ${unityVersion.version}: ${JSON.stringify(error2)}`);
-        }
+        }));
         const collect = (entries) => {
           if (!Array.isArray(entries)) {
             return;
@@ -40995,10 +41054,7 @@ done
         };
         logging_1.Logger.instance.debug(`Get Unity Release: ${JSON.stringify(request, null, 2)}`);
         async function getRelease() {
-          const { data, error: error2 } = await releasesClient.api.Release.getUnityReleases(request);
-          if (error2) {
-            throw new Error(`Failed to get Unity releases: ${JSON.stringify(error2, null, 2)}`);
-          }
+          const data = await (0, utilities_1.RetryApiCall)("Getting the Unity releases", () => releasesClient.api.Release.getUnityReleases(request));
           if (!data || !data.results || data.results.length === 0) {
             throw new Error(`No Unity releases found for version: ${version3}`);
           }
@@ -41030,20 +41086,13 @@ done
         try {
           return await getRelease();
         } catch (error2) {
-          if (error2 instanceof Error && error2.message.includes("fetch failed")) {
-            return await getRelease();
-          }
           throw new Error(`Failed to get Unity releases: ${error2}`);
         }
       }
       static async fallbackVersionLookup(unityVersion) {
         const url2 = `https://unity.com/releases/editor/whats-new/${unityVersion.version}`;
         logging_1.Logger.instance.debug(`Fetching release page: "${url2}"`);
-        const response = await fetch(url2);
-        const responseText = await response.text();
-        if (!response.ok) {
-          throw new Error(`Failed to fetch changeset for Unity ${unityVersion.toString()} [${response.status}] "${url2}"`);
-        }
+        const responseText = await (0, utilities_1.FetchText)(url2);
         const match = responseText.match(/unityhub:\/\/(?<version>\d+\.\d+\.\d+[abcfpx]?\d*)\/(?<changeset>[a-zA-Z0-9]+)/);
         if (match && match.groups && match.groups.version && match.groups.changeset) {
           return new unity_version_1.UnityVersion(match.groups.version, match.groups.changeset, unityVersion.architecture);
