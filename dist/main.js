@@ -32177,6 +32177,8 @@ var require_utilities = __commonJS({
     exports2.Exec = Exec;
     exports2.extractZipNative = extractZipNative;
     exports2.HttpsGetText = HttpsGetText;
+    exports2.IsTransientNetworkError = IsTransientNetworkError;
+    exports2.RetryTransient = RetryTransient;
     exports2.Sha256FileHex = Sha256FileHex;
     exports2.DownloadFile = DownloadFile;
     exports2.HashFileHex = HashFileHex;
@@ -32446,6 +32448,9 @@ ${output}` : "";
       }
     }
     async function HttpsGetText(url2) {
+      return RetryTransient(`GET ${url2}`, () => httpsGetTextOnce(url2));
+    }
+    function httpsGetTextOnce(url2) {
       return new Promise((resolve3, reject) => {
         const request = https3.get(url2, { timeout: DOWNLOAD_IDLE_TIMEOUT_MS }, (response) => {
           if (response.statusCode !== 200) {
@@ -32469,6 +32474,34 @@ ${output}` : "";
         request.on("error", reject);
       });
     }
+    var TRANSIENT_NETWORK_CODES = /* @__PURE__ */ new Set(["ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "ECONNREFUSED", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"]);
+    function IsTransientNetworkError(error2) {
+      const code = error2?.code;
+      if (typeof code === "string" && TRANSIENT_NETWORK_CODES.has(code)) {
+        return true;
+      }
+      const message = error2 instanceof Error ? error2.message : String(error2);
+      return /^(Error: )?aborted$/.test(message.trim()) || /socket hang up|timed out|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|HTTP (?:408|429|5\d\d)\b/i.test(message);
+    }
+    async function RetryTransient(description, operation, options = {}) {
+      const attempts = Math.max(1, options.attempts ?? 4);
+      const baseDelay = options.baseDelayMs ?? 1e3;
+      const maxDelay = options.maxDelayMs ?? 15e3;
+      const sleep2 = options.sleep ?? ((ms) => new Promise((resolve3) => setTimeout(resolve3, ms)));
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await operation();
+        } catch (error2) {
+          if (attempt >= attempts || !IsTransientNetworkError(error2)) {
+            throw error2;
+          }
+          const delay4 = Math.min(maxDelay, baseDelay * 2 ** (attempt - 1));
+          const message = error2 instanceof Error ? error2.message : String(error2);
+          logger8.warn(`${description} failed (${message}), retrying in ${Math.round(delay4 / 1e3)}s (attempt ${attempt + 1} of ${attempts})...`);
+          await sleep2(delay4);
+        }
+      }
+    }
     var DOWNLOAD_IDLE_TIMEOUT_MS = 2 * 60 * 1e3;
     var MAX_TEXT_RESPONSE_BYTES = 10 * 1024 * 1024;
     async function Sha256FileHex(filePath) {
@@ -32485,6 +32518,10 @@ ${output}` : "";
     async function DownloadFile(url2, downloadPath, options = {}) {
       logger8.ci(`Downloading from ${url2} to ${downloadPath}...`);
       await fs9.promises.mkdir(path8.dirname(downloadPath), { recursive: true });
+      await RetryTransient(`Download of ${url2}`, () => downloadOnce(url2, downloadPath, options));
+      await verifyDownload(url2, downloadPath, options);
+    }
+    async function downloadOnce(url2, downloadPath, options) {
       let currentUrl = url2;
       let redirects = 0;
       await new Promise((resolve3, reject) => {
@@ -32530,6 +32567,8 @@ ${output}` : "";
       });
       await new Promise((r) => setTimeout(r, 100));
       await fs9.promises.access(downloadPath, fs9.constants.R_OK);
+    }
+    async function verifyDownload(url2, downloadPath, options) {
       if (options.sha256) {
         const actual = await Sha256FileHex(downloadPath);
         if (actual.toLowerCase() !== options.sha256.toLowerCase()) {
@@ -39814,8 +39853,11 @@ var require_hub_logs = __commonJS({
       return path8.join((0, editor_uninstall_1.HubDataDirectory)(platform2, env), "logs");
     }
     function redactObject(value, depth = 0) {
-      if (depth > 6 || value === null || typeof value !== "object") {
+      if (value === null || typeof value !== "object") {
         return value;
+      }
+      if (depth > 6) {
+        return "*****";
       }
       if (Array.isArray(value)) {
         return value.map((item) => redactObject(item, depth + 1));
@@ -39849,7 +39891,7 @@ var require_hub_logs = __commonJS({
     }
     function FormatHubLogEntry(entry) {
       const line = `${entry.time} ${entry.level} ${entry.module} ${entry.message}`.trim();
-      const safe = (0, utilities_1.SanitizeLogText)(line);
+      const safe = (0, utilities_1.SanitizeLogText)(line.replace(/[\r\n]+/g, " ")).replace(/::/g, ": :");
       return safe.length > MAX_LINE_LENGTH ? `${safe.slice(0, MAX_LINE_LENGTH)}...` : safe;
     }
     function ReadHubLogTail(directory = HubLogDirectory(), maxLines = MAX_TAIL_LINES) {
@@ -40032,7 +40074,7 @@ var require_install_disk = __commonJS({
       if (currentFree === void 0 || currentFree >= needed) {
         return void 0;
       }
-      const currentRoot = path8.parse(path8.resolve(currentInstallPath)).root.toLowerCase();
+      const currentRoot = path8.win32.parse(path8.win32.resolve(currentInstallPath)).root.toLowerCase();
       let best;
       for (const root of roots) {
         if (root.toLowerCase() === currentRoot) {
@@ -40043,7 +40085,7 @@ var require_install_disk = __commonJS({
           best = { root, free: rootFree };
         }
       }
-      return best ? { installPath: path8.join(best.root, "Unity", "Hub", "Editor"), currentFree, chosenFree: best.free } : void 0;
+      return best ? { installPath: path8.win32.join(best.root, "Unity", "Hub", "Editor"), currentFree, chosenFree: best.free } : void 0;
     }
   }
 });
@@ -40113,6 +40155,8 @@ var require_unity_installer = __commonJS({
     var utilities_1 = require_utilities();
     var unity_releases_api_1 = require_dist4();
     var RETRYABLE_EXIT_CODES = [7, 9, 14];
+    var INSTALL_FAILED_EXIT_CODE = 6;
+    var DISK_FULL_PATTERN = /no space left|not enough (?:disk )?space|ENOSPC|disk (?:is )?full/i;
     var LINUX_EDITOR_DEPENDENCIES_SCRIPT = `#!/bin/sh
 set -e
 # an Ubuntu jammy source only works on Ubuntu; a Debian or other apt host would break its own apt-get update
@@ -40202,6 +40246,8 @@ timeout 1200 apt-get $APT_OPTS install -y --no-install-recommends xvfb libgtk2.0
       /** The 5.x release being installed from the archive, and its installers' published integrity values. */
       archiveVersion;
       archiveIntegrity;
+      /** Whether the caller chose the install folder, which is then never moved to another drive. */
+      installPathChosen = false;
       /**
        * @param cli The official Unity CLI to use. Installed on demand when omitted.
        */
@@ -40224,6 +40270,7 @@ timeout 1200 apt-get $APT_OPTS install -y --no-install-recommends xvfb libgtk2.0
       async SetInstallPath(installPath) {
         const cli = await this.GetCli();
         await cli.SetInstallPath(path8.resolve(installPath));
+        this.installPathChosen = true;
       }
       /**
        * Gets the directory editors are installed to.
@@ -40346,6 +40393,13 @@ ${result.stdout}${result.stderr}`);
           this.logger.warn(`unity ${args[0]} failed with exit code ${result.exitCode}, retrying...`);
           result = await cli.Run(args[0] === "install" ? [...args, "--resume"] : args, { stream: true });
         }
+        if (result.exitCode === INSTALL_FAILED_EXIT_CODE && !(args[0] === "install-modules" && `${result.stdout}${result.stderr}`.includes("No modules found to install"))) {
+          const reasons = (0, hub_logs_1.ReportHubLogOnFailure)(args[0] ?? "install");
+          if (!reasons.some((reason) => DISK_FULL_PATTERN.test(reason))) {
+            this.logger.warn(`unity ${args[0]} failed with exit code ${result.exitCode}${reasons.length > 0 ? ` (${reasons.join("; ")})` : ""}, retrying once...`);
+            result = await cli.Run(args, { stream: true });
+          }
+        }
         if (result.exitCode !== 0 && args[0] === "install-modules" && `${result.stdout}${result.stderr}`.includes("No modules found to install")) {
           this.logger.info("The requested modules are already installed.");
           return;
@@ -40375,7 +40429,7 @@ ${result.stderr}`));
        * Only the default folder is moved; a folder chosen with --install-path or the CLI stays.
        */
       async useRoomyInstallDrive(cli, requestedModules, moduleInfo) {
-        if (process.platform !== "win32") {
+        if (process.platform !== "win32" || this.installPathChosen) {
           return;
         }
         try {
