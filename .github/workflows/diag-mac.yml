@@ -1,0 +1,42 @@
+name: diag-mac
+permissions:
+  contents: read
+on:
+  push:
+    branches: [diag/hub-log]
+jobs:
+  install:
+    name: ${{ matrix.strategy }} ${{ matrix.attempt }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        strategy: [visionos-only, full-mac-set]
+        attempt: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+        with:
+          version-file: None
+          unity-version: None
+          build-targets: None
+          modules: None
+      - name: Install
+        shell: bash
+        run: |
+          df -h / /System/Volumes/Data | cat
+          if [ '${{ matrix.strategy }}' = visionos-only ]; then mods=(visionos); else mods=(mac-il2cpp android ios visionos mac-server); fi
+          set +e
+          "$UNITY_CLI_PATH" install 6000.6.12f1 --changeset ab2f669eaf9f --architecture arm64 --module "${mods[@]}" --child-modules --accept-eula --yes --verbose 2>&1
+          code=$?
+          echo "RESULT exit $code"
+          df -h / /System/Volumes/Data | cat
+          echo "exit=$code" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - name: Dump Hub logs
+        shell: bash
+        run: |
+          dir="$HOME/Library/Application Support/UnityHub/logs"
+          ls -la "$dir" || true
+          for f in "$dir"/*; do echo "::group::$f"; tail -n 300 "$f"; echo "::endgroup::"; done
