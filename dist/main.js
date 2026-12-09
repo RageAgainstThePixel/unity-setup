@@ -39998,6 +39998,28 @@ var require_hub_logs = __commonJS({
   }
 });
 
+// node_modules/@rage-against-the-pixel/unity-cli/dist/editor-verify.js
+var require_editor_verify = __commonJS({
+  "node_modules/@rage-against-the-pixel/unity-cli/dist/editor-verify.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.FindMissingModules = FindMissingModules;
+    function FindMissingModules(data, requested) {
+      const components = data?.components;
+      if (!Array.isArray(components)) {
+        return void 0;
+      }
+      const present = /* @__PURE__ */ new Set();
+      for (const entry of components) {
+        if (entry && entry.kind === "module" && typeof entry.component === "string" && entry.status === "ok") {
+          present.add(entry.component);
+        }
+      }
+      return requested.filter((id) => !present.has(id));
+    }
+  }
+});
+
 // node_modules/@rage-against-the-pixel/unity-cli/dist/install-disk.js
 var require_install_disk = __commonJS({
   "node_modules/@rage-against-the-pixel/unity-cli/dist/install-disk.js"(exports2) {
@@ -40046,6 +40068,7 @@ var require_install_disk = __commonJS({
     exports2.FreeBytes = FreeBytes;
     exports2.WindowsDriveRoots = WindowsDriveRoots;
     exports2.ChooseInstallRoot = ChooseInstallRoot;
+    exports2.RunWithInstallPath = RunWithInstallPath;
     var fs9 = __importStar(require("fs"));
     var path8 = __importStar(require("path"));
     var GIB = 1024 * 1024 * 1024;
@@ -40121,6 +40144,18 @@ var require_install_disk = __commonJS({
       }
       return best ? { installPath: path8.win32.join(best.root, "Unity", "Hub", "Editor"), currentFree, chosenFree: best.free } : void 0;
     }
+    async function RunWithInstallPath(store, original, temporary, action5, warn) {
+      try {
+        await store.set(temporary);
+        return await action5();
+      } finally {
+        try {
+          await store.set(original);
+        } catch (error2) {
+          warn(`Could not restore the Unity Hub install path to ${original} (it is still ${temporary}): ${error2}. Set it back with: unity editors install-path --set "${original}"`);
+        }
+      }
+    }
   }
 });
 
@@ -40185,6 +40220,7 @@ var require_unity_installer = __commonJS({
     var elf_1 = require_elf();
     var hub_logs_1 = require_hub_logs();
     var editor_uninstall_1 = require_editor_uninstall();
+    var editor_verify_1 = require_editor_verify();
     var install_disk_1 = require_install_disk();
     var utilities_1 = require_utilities();
     var unity_releases_api_1 = require_dist4();
@@ -40378,24 +40414,34 @@ ${fallbackError}`);
           if (process.platform === "linux") {
             await this.installLinuxDependencies(unityVersion);
           }
-          await this.useRoomyInstallDrive(cli, requestedModules, info2.moduleInfo);
-          this.logger.ci(`Installing Unity ${unityVersion.toString()}...`);
-          const args = ["install", unityVersion.version];
-          if (unityVersion.changeset) {
-            args.push("--changeset", unityVersion.changeset);
-          }
-          args.push("--architecture", unityVersion.architecture.toLowerCase());
-          if (requestedModules.length > 0) {
-            for (const module3 of requestedModules) {
-              this.logger.ci(`  > with module: ${module3}`);
+          const roomy = await this.chooseRoomyInstallDrive(cli, requestedModules, info2.moduleInfo);
+          const install = async () => {
+            this.logger.ci(`Installing Unity ${unityVersion.toString()}...`);
+            const args = ["install", unityVersion.version];
+            if (unityVersion.changeset) {
+              args.push("--changeset", unityVersion.changeset);
             }
-            args.push("--module", ...requestedModules, "--child-modules");
+            args.push("--architecture", unityVersion.architecture.toLowerCase());
+            if (requestedModules.length > 0) {
+              for (const module3 of requestedModules) {
+                this.logger.ci(`  > with module: ${module3}`);
+              }
+              args.push("--module", ...requestedModules, "--child-modules");
+            }
+            args.push("--accept-eula", "--yes");
+            await this.execWithRetry(cli, args);
+            return await this.findCliEditor(cli, unityVersion);
+          };
+          if (roomy) {
+            editorPath = await (0, install_disk_1.RunWithInstallPath)({ get: () => cli.GetInstallPath(), set: (installPath) => cli.SetInstallPath(installPath) }, roomy.current, roomy.installPath, install, (message) => this.logger.warn(message));
+          } else {
+            editorPath = await install();
           }
-          args.push("--accept-eula", "--yes");
-          await this.execWithRetry(cli, args);
-          editorPath = await this.findCliEditor(cli, unityVersion);
           if (!editorPath) {
             throw new Error(`Unity ${unityVersion.toString()} was installed, but its editor could not be found`);
+          }
+          if (roomy) {
+            await this.ensureEditorRegistered(cli, unityVersion, editorPath);
           }
         } else if (requestedModules.length > 0) {
           this.logger.ci(`Installing modules for Unity ${unityVersion.toString()}: ${requestedModules.join(", ")}`);
@@ -40422,16 +40468,29 @@ ${result.stdout}${result.stderr}`);
         return editorPath;
       }
       async execWithRetry(cli, args, verify) {
-        let result = await cli.Run(args, { stream: true });
+        let attempt = 0;
+        let reported;
+        const run = async (runArgs) => {
+          attempt++;
+          return await cli.Run(runArgs, { stream: true });
+        };
+        const hubReasons = () => {
+          if (reported?.attempt !== attempt) {
+            reported = { attempt, reasons: (0, hub_logs_1.ReportHubLogOnFailure)(args[0] ?? "install") };
+          }
+          return reported.reasons;
+        };
+        const resumable = (runArgs) => runArgs[0] === "install" && !runArgs.includes("--resume") ? [...runArgs, "--resume"] : runArgs;
+        let result = await run(args);
         if (RETRYABLE_EXIT_CODES.includes(result.exitCode)) {
           this.logger.warn(`unity ${args[0]} failed with exit code ${result.exitCode}, retrying...`);
-          result = await cli.Run(args[0] === "install" ? [...args, "--resume"] : args, { stream: true });
+          result = await run(resumable(args));
         }
         if (result.exitCode === INSTALL_FAILED_EXIT_CODE && !(args[0] === "install-modules" && `${result.stdout}${result.stderr}`.includes("No modules found to install"))) {
-          const reasons = (0, hub_logs_1.ReportHubLogOnFailure)(args[0] ?? "install");
+          const reasons = hubReasons();
           if (!reasons.some((reason) => DISK_FULL_PATTERN.test(reason))) {
             this.logger.warn(`unity ${args[0]} failed with exit code ${result.exitCode}${reasons.length > 0 ? ` (${reasons.join("; ")})` : ""}, retrying once...`);
-            result = await cli.Run(args, { stream: true });
+            result = await run(resumable(args));
           }
         }
         if (result.exitCode !== 0 && args[0] === "install-modules" && `${result.stdout}${result.stderr}`.includes("No modules found to install")) {
@@ -40441,34 +40500,26 @@ ${result.stdout}${result.stderr}`);
         }
         if (result.exitCode !== 0) {
           const retryable = RETRYABLE_EXIT_CODES.includes(result.exitCode) ? "retryable " : "";
-          const reasons = (0, hub_logs_1.ReportHubLogOnFailure)(args[0] ?? "install");
+          const reasons = hubReasons();
           const reason = reasons.length > 0 ? `: ${reasons.join("; ")}` : "";
           throw new unity_cli_1.UnityCliError(`unity ${args.join(" ")} failed with ${retryable}exit code ${result.exitCode}${reason}`, result.exitCode, (0, unity_cli_1.HasErrorAnnotation)(`${result.stdout}
 ${result.stderr}`));
         }
       }
       /**
-       * Fails when the CLI reports a requested module as not installed. `unity modules list` marks each module of an
-       * installed editor; when it gives no such mark, the module state cannot be checked and the install stands.
+       * Fails when the CLI does not report a requested module as installed. `unity editors verify` lists the editor and
+       * each installed module by id with a status; when its result has another shape the modules cannot be checked, which
+       * is warned about and the install stands.
        */
       async verifyModulesInstalled(cli, verify) {
         if (!verify || verify.modules.length === 0) {
           return;
         }
-        const { exitCode, envelope } = await cli.RunJson(["modules", "list", verify.version, "--architecture", verify.architecture]);
-        const data = envelope?.data;
-        const entries = Array.isArray(data) ? data : data?.modules;
-        if (exitCode !== 0 || !Array.isArray(entries)) {
-          this.logger.debug(`Could not list the modules of Unity ${verify.version} to confirm them (exit code ${exitCode})`);
+        const { exitCode, envelope } = await cli.RunJson(["editors", "verify", verify.version, "--architecture", verify.architecture]);
+        const missing = (0, editor_verify_1.FindMissingModules)(envelope?.data, verify.modules);
+        if (missing === void 0) {
+          this.logger.warn(`Could not confirm the modules of Unity ${verify.version} with unity editors verify (exit code ${exitCode}, no component list in its result); trusting the CLI's report that they are installed`);
           return;
-        }
-        const missing = [];
-        for (const id of verify.modules) {
-          const entry = entries.find((module3) => module3.id === id);
-          const flag = entry && ["installed", "isInstalled", "selected"].map((key) => entry[key]).find((value) => typeof value === "boolean");
-          if (flag === false) {
-            missing.push(id);
-          }
         }
         if (missing.length > 0) {
           throw new unity_cli_1.UnityCliError(`unity install-modules found nothing to install, but ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} not installed for Unity ${verify.version}`, INSTALL_FAILED_EXIT_CODE, false);
@@ -40485,29 +40536,46 @@ ${result.stderr}`));
         return { modules: moduleInfo?.map((module3) => module3.id), moduleInfo, warnings };
       }
       /**
-       * Moves editor installs to the drive with room when the default one is too small for this install. A full drive
-       * fails the module installers with "Error happened while executing the installer", and hosted Windows runners keep
-       * about 28 GB free on C:, which an editor with the Android, UWP and Windows modules can use up.
-       * Only the default folder is moved; a folder chosen with --install-path or the CLI stays.
+       * Picks the drive with room when the default one is too small for this install. A full drive fails the module
+       * installers with "Error happened while executing the installer", and hosted Windows runners keep about 28 GB free
+       * on C:, which an editor with the Android, UWP and Windows modules can use up.
+       * The official CLI only installs to its global install path, so the install runs with that path switched and the
+       * caller puts it back afterwards: the user's Hub setting is never left changed. Only the default folder is moved;
+       * a folder chosen with --install-path or the CLI stays.
        */
-      async useRoomyInstallDrive(cli, requestedModules, moduleInfo) {
+      async chooseRoomyInstallDrive(cli, requestedModules, moduleInfo) {
         if (process.platform !== "win32" || this.installPathChosen) {
-          return;
+          return void 0;
         }
         try {
           const current = await cli.GetInstallPath();
           if (path8.resolve(current).toLowerCase() !== path8.resolve((0, editor_uninstall_1.DefaultHubInstallPath)()).toLowerCase()) {
-            return;
+            return void 0;
           }
           const choice = (0, install_disk_1.ChooseInstallRoot)(current, (0, install_disk_1.EstimateInstallBytes)(moduleInfo, requestedModules, true), (0, install_disk_1.WindowsDriveRoots)());
           if (!choice) {
-            return;
+            return void 0;
           }
           const gb = (bytes) => (bytes / (1024 * 1024 * 1024)).toFixed(1);
-          this.logger.info(`${current} has ${gb(choice.currentFree)} GB free, too little for this install. Installing editors to ${choice.installPath} (${gb(choice.chosenFree)} GB free) instead.`);
-          await cli.SetInstallPath(choice.installPath);
+          this.logger.warn(`${current} has ${gb(choice.currentFree)} GB free, too little for this install. Installing to ${choice.installPath} (${gb(choice.chosenFree)} GB free) instead; the Unity Hub install path is put back afterwards.`);
+          return { current, installPath: choice.installPath };
         } catch (error2) {
           this.logger.warn(`Could not check the free disk space for the install: ${error2}`);
+          return void 0;
+        }
+      }
+      /**
+       * Makes sure the CLI still finds an editor that was installed outside its install path once that path is back.
+       */
+      async ensureEditorRegistered(cli, unityVersion, editorPath) {
+        const { exitCode, envelope } = await cli.RunJson(["editors", "path", unityVersion.version]);
+        if (exitCode === 0 && envelope?.success !== false && resolveEditorExecutable((0, unity_cli_1.FindAbsolutePath)(envelope?.data))) {
+          return;
+        }
+        this.logger.warn(`The CLI does not list Unity ${unityVersion.version} after the install path was restored, registering ${editorPath}`);
+        const result = await cli.Run(["editors", "add", editorPath]);
+        if (result.exitCode !== 0) {
+          this.logger.warn(`unity editors add exited with code ${result.exitCode}`);
         }
       }
       /**
